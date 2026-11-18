@@ -1,5 +1,5 @@
-import { firebaseConfig } from './config.js?v=6';
-import { normalizeTask } from './utils.js?v=6';
+import { firebaseConfig } from './config.js?v=7';
+import { normalizeTask } from './utils.js?v=7';
 
 const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/12.19.0';
 

@@ -1,7 +1,7 @@
-import { createStore } from './store.js?v=6';
-import * as U from './utils.js?v=6';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=6';
-import { readSlip } from './slip.js?v=6';
+import { createStore } from './store.js?v=7';
+import * as U from './utils.js?v=7';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=7';
+import { readSlip } from './slip.js?v=7';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -66,6 +66,8 @@ const state = {
   money: [],
   moneyMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   moneyCat: '',
+  // แท็บย่อยในหน้าการเงิน: list = รายการ · summary = สรุปเดือนและสมุดรายวัน
+  moneyTab: prefs.moneyTab === 'summary' ? 'summary' : 'list',
   quickMoneyType: 'expense',
   view: VIEWS.includes(savedView) ? savedView : 'dashboard',
   filter: {
@@ -809,11 +811,207 @@ function savingPanelHTML(month, all) {
     </section>`;
 }
 
+// ยอดเงินที่ติดลบได้: "−฿1,250"
+const signedBalance = (n) => `${n < 0 ? '−' : ''}${U.formatMoney(Math.abs(n))}`;
+
+// เทียบกับเดือนก่อน · เดือนปัจจุบันเทียบเฉพาะช่วงวันที่เดียวกัน เพราะเดือนยังไม่จบ
+function versusPrevText(current, prev, sameDays) {
+  if (!prev) return t('sum.noPrev');
+  const pct = Math.round(((current - prev) / prev) * 100);
+  if (!pct) return t('sum.samePrev');
+  return t(sameDays ? 'sum.vsPrevSame' : 'sum.vsPrev', { sign: pct > 0 ? '+' : '−', pct: Math.abs(pct) });
+}
+
+// สมุดรายวัน: เรียงตามเวลา แสดงยอดรวมรายวันและยอดคงเหลือสะสมหลังทุกรายการ
+function journalHTML(items, opening) {
+  const cols = { income: t('type.income'), expense: t('type.expense'), saving: t('type.saving') };
+  const amountCells = (get) =>
+    Object.keys(cols)
+      .map((type) => {
+        const n = get(type);
+        return `<td class="l-num l-${type}" data-label="${cols[type]}">${n ? U.formatMoney(n) : ''}</td>`;
+      })
+      .join('');
+  const balanceCell = (n) => `<td class="l-num l-balance${n < 0 ? ' is-neg' : ''}" data-label="${t('money.balance')}">${signedBalance(n)}</td>`;
+
+  const days = new Map();
+  for (const m of items) {
+    if (!days.has(m.dueDate)) days.set(m.dueDate, []);
+    days.get(m.dueDate).push(m);
+  }
+
+  let run = opening;
+  let body = '';
+  for (const [iso, list] of days) {
+    const d = U.parseISODate(iso);
+    const dayEnd = run + netOf(list);
+    body += `
+      <tbody class="ledger-day">
+        <tr class="ledger-date">
+          <th colspan="2" scope="rowgroup">${esc(U.F.weekdayLong.format(d))} ${esc(U.F.dayMonth.format(d))}</th>
+          ${amountCells((type) => sumType(list, type))}
+          ${balanceCell(dayEnd)}
+        </tr>`;
+    for (const m of list) {
+      run += m.type === 'income' ? m.amount : -m.amount;
+      body += `
+        <tr class="ledger-entry mcat-${m.category}" data-id="${esc(m.id)}">
+          <td class="l-title"><button type="button" data-action="edit">${esc(m.title)}</button></td>
+          <td class="l-cat"><span class="kind-badge">${U.moneyCategories(m.type)[m.category].label}</span></td>
+          ${amountCells((type) => (type === m.type ? m.amount : 0))}
+          ${balanceCell(run)}
+        </tr>`;
+    }
+    body += '</tbody>';
+  }
+
+  return `
+    <div class="ledger-wrap">
+      <table class="ledger">
+        <thead>
+          <tr>
+            <th scope="col">${t('f.item')}</th>
+            <th scope="col">${t('f.moneyCategory')}</th>
+            <th scope="col" class="l-num">${cols.income}</th>
+            <th scope="col" class="l-num">${cols.expense}</th>
+            <th scope="col" class="l-num">${cols.saving}</th>
+            <th scope="col" class="l-num">${t('money.balance')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="ledger-carry">
+            <th colspan="5" scope="row">${t('sum.opening')}</th>
+            ${balanceCell(opening)}
+          </tr>
+        </tbody>
+        ${body}
+        <tfoot>
+          <tr class="ledger-total">
+            <th colspan="2" scope="row">${t('sum.total')}</th>
+            ${amountCells((type) => sumType(items, type))}
+            ${balanceCell(run)}
+          </tr>
+        </tfoot>
+      </table>
+    </div>`;
+}
+
+// หน้าสรุปเดือน: งบสรุป จุดสังเกต สัดส่วนตามหมวด และสมุดรายวัน
+function moneySummaryHTML() {
+  const month = state.moneyMonth;
+  const now = new Date();
+  const key = monthKey();
+  const isThisMonth = key === U.todayISO().slice(0, 7);
+  const isFuture = key > U.todayISO().slice(0, 7);
+  const items = state.money
+    .filter((m) => m.dueDate.startsWith(key))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt - b.createdAt);
+  const expenses = items.filter((m) => m.type === 'expense');
+  const incomes = items.filter((m) => m.type === 'income');
+  const savings = items.filter((m) => m.type === 'saving');
+  const income = sumOf(incomes);
+  const expense = sumOf(expenses);
+  const saved = sumOf(savings);
+  const net = income - expense - saved;
+  const opening = netOf(state.money.filter((m) => m.dueDate < `${key}-01`));
+  const closing = opening + net;
+
+  const prevKey = U.toISODate(new Date(month.getFullYear(), month.getMonth() - 1, 1)).slice(0, 7);
+  const prevItems = state.money.filter(
+    (m) => m.dueDate.startsWith(prevKey) && (!isThisMonth || Number(m.dueDate.slice(8)) <= now.getDate()),
+  );
+  // เดือนในอนาคตยังไม่มีอะไรให้เทียบ
+  const versus = (type, current) => (isFuture ? '—' : versusPrevText(current, sumType(prevItems, type), isThisMonth));
+
+  // จำนวนวันที่ผ่านไปแล้วของเดือนนี้ (ใช้คิดค่าเฉลี่ยและวันที่ไม่มีรายจ่าย)
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const elapsed = isThisMonth ? now.getDate() : daysInMonth;
+  const spentByDay = new Map();
+  for (const m of expenses) spentByDay.set(m.dueDate, (spentByDay.get(m.dueDate) || 0) + m.amount);
+  const topDay = [...spentByDay].reduce((best, day) => (day[1] > (best?.[1] ?? 0) ? day : best), null);
+  const topItem = expenses.reduce((best, m) => (m.amount > (best?.amount ?? 0) ? m : best), null);
+  const spentDaysSoFar = [...spentByDay.keys()].filter((iso) => Number(iso.slice(8)) <= elapsed).length;
+
+  const highlights = [
+    income > 0 && [t('sum.saveRate'), `${Math.round((saved / income) * 100)}%`, ''],
+    !isFuture && expense > 0 && [t('sum.avgDay'), U.formatMoney(Math.round(expense / elapsed)), ''],
+    topDay && [t('sum.topDay'), U.formatMoney(topDay[1]), U.F.dayMonth.format(U.parseISODate(topDay[0]))],
+    topItem && [t('sum.topItem'), U.formatMoney(topItem.amount), topItem.title],
+    !isFuture && [t('sum.noSpend'), t('sum.days', { n: elapsed - spentDaysSoFar }), t('sum.ofDays', { n: elapsed })],
+  ].filter(Boolean);
+
+  const catGroup = (title, type, list) =>
+    list.length
+      ? `<h3 class="group-title">${title}</h3>${moneyCatRowsHTML(type, list, { action: 'money-cat-list' })}`
+      : '';
+
+  return `
+    <section class="stats">
+      <div class="stat stat-income">
+        <span class="stat-label">${t('type.income')}</span>
+        <span class="stat-value">${U.formatMoney(income)}</span>
+        <span class="stat-sub">${versus('income', income)}</span>
+      </div>
+      <div class="stat stat-expense">
+        <span class="stat-label">${t('type.expense')}</span>
+        <span class="stat-value">${U.formatMoney(expense)}</span>
+        <span class="stat-sub">${versus('expense', expense)}</span>
+      </div>
+      <div class="stat stat-saving">
+        <span class="stat-label">${t('type.saving')}</span>
+        <span class="stat-value">${U.formatMoney(saved)}</span>
+        <span class="stat-sub">${versus('saving', saved)}</span>
+      </div>
+      <div class="stat${net < 0 ? ' stat-danger' : ''}">
+        <span class="stat-label">${t('money.balance')}</span>
+        <span class="stat-value">${signedBalance(net)}</span>
+        <span class="stat-sub">${t('money.balanceSub')}</span>
+      </div>
+    </section>
+    <div class="summary-grid">
+      <section class="panel">
+        <header class="panel-head"><h2>${t('sum.statement')}</h2></header>
+        <dl class="statement">
+          <div><dt>${t('sum.opening')}</dt><dd class="${opening < 0 ? 'is-neg' : ''}">${signedBalance(opening)}</dd></div>
+          <div><dt>${t('sum.plusIncome')}</dt><dd class="money-in">${income ? '+' : ''}${U.formatMoney(income)}</dd></div>
+          <div><dt>${t('sum.minusExpense')}</dt><dd>${expense ? '−' : ''}${U.formatMoney(expense)}</dd></div>
+          <div><dt>${t('sum.minusSaving')}</dt><dd class="money-save">${saved ? '−' : ''}${U.formatMoney(saved)}</dd></div>
+          <div class="statement-total"><dt>${t('sum.closing')}</dt><dd class="${closing < 0 ? 'is-neg' : ''}">${signedBalance(closing)}</dd></div>
+        </dl>
+      </section>
+      <section class="panel">
+        <header class="panel-head"><h2>${t('sum.highlights')}</h2></header>
+        ${
+          highlights.length
+            ? `<dl class="statement">${highlights
+                .map(([label, value, note]) => `<div><dt>${label}${note ? `<small>${esc(note)}</small>` : ''}</dt><dd>${value}</dd></div>`)
+                .join('')}</dl>`
+            : `<p class="panel-empty">${t('money.emptyMonth')}</p>`
+        }
+      </section>
+      <section class="panel">
+        <header class="panel-head"><h2>${t('sum.byCategory')}</h2></header>
+        ${
+          items.length
+            ? catGroup(t('type.expense'), 'expense', expenses) + catGroup(t('type.income'), 'income', incomes) + catGroup(t('type.saving'), 'saving', savings)
+            : `<p class="panel-empty">${t('money.emptyMonth')}</p>`
+        }
+      </section>
+    </div>
+    <section class="panel journal">
+      <header class="panel-head">
+        <h2>${t('sum.journal')}</h2>
+        <span class="count">${items.length}</span>
+      </header>
+      ${items.length ? journalHTML(items, opening) : `<p class="panel-empty">${t('money.emptyMonth')}</p>`}
+    </section>`;
+}
+
 function moneyView() {
   const month = state.moneyMonth;
   const now = new Date();
   const isThisMonth = month.getFullYear() === now.getFullYear() && month.getMonth() === now.getMonth();
-  const head = `
+  const nav = `
     <div class="cal-head">
       <div>
         <p class="eyebrow">${t('money.title')}</p>
@@ -825,6 +1023,17 @@ function moneyView() {
         <button class="icon-btn" type="button" data-action="money-month" data-n="1" aria-label="${t('money.nextMonth')}">${icon('right')}</button>
       </div>
     </div>
+    ${
+      state.money.length
+        ? `<div class="segmented money-tabs" role="group" aria-label="${t('layout')}">
+             <button type="button" data-action="money-tab" data-tab="list" aria-pressed="${state.moneyTab === 'list'}">${t('money.items')}</button>
+             <button type="button" data-action="money-tab" data-tab="summary" aria-pressed="${state.moneyTab === 'summary'}">${t('sum.tab')}</button>
+           </div>`
+        : ''
+    }`;
+  if (state.money.length && state.moneyTab === 'summary') return nav + moneySummaryHTML();
+
+  const head = `${nav}
     <form class="quick-add money-quick" id="money-quick" autocomplete="off">
       <div class="segmented money-type" role="group" aria-label="${t('type')}">
         ${U.MONEY_TYPES.map((v) => `<button type="button" class="is-${v}" data-action="quick-money-type" data-type="${v}" aria-pressed="${state.quickMoneyType === v}">${t(`type.${v}`)}</button>`).join('')}
@@ -1531,6 +1740,19 @@ const actions = {
     state.moneyCat = state.moneyCat === el.dataset.cat ? '' : el.dataset.cat;
     render();
   },
+  'money-tab': (el) => {
+    state.moneyTab = el.dataset.tab;
+    savePrefs({ moneyTab: state.moneyTab });
+    render();
+  },
+  // กดหมวดในหน้าสรุป: ไปดูรายการของหมวดนั้นในเดือนเดียวกัน
+  'money-cat-list': (el) => {
+    state.moneyCat = el.dataset.cat;
+    state.moneyTab = 'list';
+    savePrefs({ moneyTab: 'list' });
+    render();
+    window.scrollTo(0, 0);
+  },
   'quick-money-type': (el) => {
     state.quickMoneyType = el.dataset.type;
     render();
@@ -1552,6 +1774,8 @@ const actions = {
     const now = new Date();
     state.moneyMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     state.moneyCat = el.dataset.cat || '';
+    state.moneyTab = 'list';
+    savePrefs({ moneyTab: 'list' });
     setView('money');
   },
   'goto-calendar': () => {

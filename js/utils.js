@@ -1,4 +1,4 @@
-import { t, locale } from './i18n.js?v=6';
+import { t, locale } from './i18n.js?v=7';
 
 // ---------- วันที่ ----------
 export const pad = (n) => String(n).padStart(2, '0');
