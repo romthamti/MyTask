@@ -1,4 +1,4 @@
-import { t, locale } from './i18n.js?v=7';
+import { t, locale } from './i18n.js?v=8';
 
 // ---------- วันที่ ----------
 export const pad = (n) => String(n).padStart(2, '0');
@@ -123,6 +123,38 @@ export const moneyCategoryLabel = (key) =>
 const LEGACY_TYPES = ['workout', 'meal'];
 export const isLegacy = (t) => LEGACY_TYPES.includes(t.type);
 
+// งบประมาณ: 1 เอกสารต่อเดือนที่ตั้งหรือแก้งบ (id = budget-YYYY-MM) มีผลตั้งแต่เดือนนั้นจนกว่าจะมีเอกสารของเดือนถัดไป
+// limits: { total, <หมวดรายจ่าย>: สตางค์ } · ไม่มีคีย์ = ไม่ได้ตั้งงบ · limits ว่าง = เลิกใช้งบตั้งแต่เดือนนั้น
+export const isBudget = (t) => t.type === 'budget';
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+function normalizeBudget(t) {
+  const now = Date.now();
+  const createdAt = Number(t.createdAt) || now;
+  const month = MONTH.test(t.month) ? t.month : toISODate(new Date(createdAt)).slice(0, 7);
+  const limits = {};
+  for (const k of ['total', ...Object.keys(EXPENSE_CATEGORIES)]) {
+    const n = Math.min(Math.round(Number(t.limits?.[k]) || 0), 1e13);
+    if (n > 0) limits[k] = n;
+  }
+  return {
+    id: `budget-${month}`,
+    type: 'budget',
+    month,
+    limits,
+    // ฟิลด์ที่ firestore.rules บังคับให้ทุกเอกสารมี
+    title: 'budget',
+    description: '',
+    priority: 'medium',
+    done: false,
+    tags: [],
+    createdAt,
+    updatedAt: Number(t.updatedAt) || now,
+  };
+}
+// งบที่มีผลในเดือนนั้น ("YYYY-MM") = เอกสารล่าสุดที่ไม่เกินเดือนนั้น
+export const budgetLimits = (budgets, month) =>
+  budgets.reduce((best, b) => (b.month <= month && (!best || b.month > best.month) ? b : best), null)?.limits || {};
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 // id ต้องใช้เป็นชื่อเอกสาร Firestore ได้ (ห้ามมี /)
 const validId = (id) => (typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id : uid());
@@ -130,6 +162,7 @@ const validId = (id) => (typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id
 // ทำให้ข้อมูลงานมีรูปแบบเดียวกันเสมอ (ใช้ทั้งตอนบันทึกและตอนนำเข้า)
 export function normalizeTask(t = {}) {
   if (isLegacy(t)) return { ...t, id: validId(t.id) };
+  if (isBudget(t)) return normalizeBudget(t);
   const now = Date.now();
   const type = t.type === 'event' || MONEY_TYPES.includes(t.type) ? t.type : 'task';
   const event = type === 'event';

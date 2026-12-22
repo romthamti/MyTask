@@ -1,7 +1,7 @@
-import { createStore } from './store.js?v=7';
-import * as U from './utils.js?v=7';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=7';
-import { readSlip } from './slip.js?v=7';
+import { createStore } from './store.js?v=8';
+import * as U from './utils.js?v=8';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=8';
+import { readSlip } from './slip.js?v=8';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -64,6 +64,7 @@ const state = {
   tasks: [],
   // รายรับรายจ่าย แยกจากงาน เพื่อไม่ให้ไปปนในรายการงาน/ปฏิทิน
   money: [],
+  budgets: [],
   moneyMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   moneyCat: '',
   // แท็บย่อยในหน้าการเงิน: list = รายการ · summary = สรุปเดือนและสมุดรายวัน
@@ -90,7 +91,9 @@ const form = $('#task-form');
 const moneyDialog = $('#money-dialog');
 const moneyForm = $('#money-form');
 const slipsDialog = $('#slips-dialog');
-const anyDialogOpen = () => dialog.open || moneyDialog.open || slipsDialog.open;
+const budgetDialog = $('#budget-dialog');
+const budgetForm = $('#budget-form');
+const anyDialogOpen = () => dialog.open || moneyDialog.open || slipsDialog.open || budgetDialog.open;
 
 // ---------- เริ่มต้น ----------
 async function init() {
@@ -117,8 +120,9 @@ async function init() {
   };
   store.onAuth(() => render());
   store.subscribe((items) => {
-    state.tasks = items.filter((t) => !U.isMoney(t) && !U.isLegacy(t));
+    state.tasks = items.filter((t) => !U.isMoney(t) && !U.isLegacy(t) && !U.isBudget(t));
     state.money = items.filter(U.isMoney);
+    state.budgets = items.filter(U.isBudget);
     render();
   });
   // อัปเดตสถานะ "เลยกำหนด" ตามเวลาที่ผ่านไป
@@ -388,6 +392,7 @@ function dashMoneyHTML() {
         <div><span>${t('money.balance')}</span><b class="${balance < 0 ? 'is-neg' : ''}">${balance < 0 ? '−' : ''}${U.formatMoney(Math.abs(balance))}</b></div>
       </div>
       <p class="dash-money-sub"><span>${t('dash.todaySpent', { amount: U.formatMoney(todaySpent) })}</span>${compare}</p>
+      ${dashBudgetHTML(expense)}
       ${expenses.length ? moneyCatRowsHTML('expense', expenses, { limit: 4, action: 'goto-money' }) : ''}
       ${
         recent.length
@@ -811,6 +816,73 @@ function savingPanelHTML(month, all) {
     </section>`;
 }
 
+// ---------- งบประมาณ ----------
+// สถานะเทียบกับงบ: ใกล้เต็ม (≥ 80%) = is-near · เกิน = is-over
+const budgetTone = (spent, limit) => (spent > limit ? ' is-over' : spent >= limit * 0.8 ? ' is-near' : '');
+function budgetLeftText(spent, limit) {
+  if (spent === limit) return t('budget.full');
+  return t(spent > limit ? 'budget.over' : 'budget.left', { amount: U.formatMoney(Math.abs(limit - spent)) });
+}
+const budgetBar = (spent, limit) =>
+  `<span class="cat-bar"><span style="width:${Math.min(100, Math.round((spent / limit) * 100))}%"></span></span>`;
+
+// งบของเดือนที่ดูอยู่ · กดหมวดเพื่อดูรายการของหมวดนั้น
+function budgetPanelHTML(action = 'money-cat') {
+  const key = monthKey();
+  const limits = U.budgetLimits(state.budgets, key);
+  const has = Object.keys(limits).length > 0;
+  const expenses = state.money.filter((m) => m.type === 'expense' && m.dueDate.startsWith(key));
+  const spent = sumOf(expenses);
+
+  let total = '';
+  if (limits.total) {
+    const left = limits.total - spent;
+    const now = new Date();
+    // วันที่เหลือของเดือนนี้ รวมวันนี้
+    const daysLeft = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+    const perDay = key === U.todayISO().slice(0, 7) && left > 0
+      ? ` · ${t('budget.perDay', { amount: U.formatMoney(Math.floor(left / daysLeft / 100) * 100) })}`
+      : '';
+    total = `
+      <div class="budget-row budget-total${budgetTone(spent, limits.total)}">
+        <span class="budget-line"><b>${t('budget.total')}</b><span>${U.formatMoney(spent)} / ${U.formatMoney(limits.total)}</span></span>
+        ${budgetBar(spent, limits.total)}
+        <span class="budget-left">${budgetLeftText(spent, limits.total)}${perDay}</span>
+      </div>`;
+  }
+  const rows = Object.entries(U.EXPENSE_CATEGORIES)
+    .filter(([k]) => limits[k])
+    .map(([k, c]) => {
+      const n = sumOf(expenses.filter((m) => m.category === k));
+      return `
+      <li><button class="budget-row mcat-${k}${budgetTone(n, limits[k])}" type="button" data-action="${action}" data-cat="${k}" aria-pressed="${action === 'money-cat' && state.moneyCat === k}">
+        <span class="budget-line"><span class="cat-name">${c.label}</span><span>${U.formatMoney(n)} / ${U.formatMoney(limits[k])}</span></span>
+        ${budgetBar(n, limits[k])}
+        <span class="budget-left">${budgetLeftText(n, limits[k])}</span>
+      </button></li>`;
+    })
+    .join('');
+  return `
+    <section class="panel budget-panel">
+      <header class="panel-head">
+        <h2>${t('budget.title')}</h2>
+        <button class="btn btn-sm" type="button" data-action="edit-budget">${t(has ? 'budget.edit' : 'budget.set')}</button>
+      </header>
+      ${has ? `${total}${rows ? `<ul class="budget-rows">${rows}</ul>` : ''}` : `<p class="panel-empty">${t('budget.empty')}</p>`}
+    </section>`;
+}
+
+// แถบงบรวมในหน้าภาพรวม (แสดงเมื่อตั้งงบรวมไว้)
+function dashBudgetHTML(spent) {
+  const limit = U.budgetLimits(state.budgets, U.todayISO().slice(0, 7)).total;
+  if (!limit) return '';
+  return `
+    <button class="budget-row${budgetTone(spent, limit)}" type="button" data-action="goto-money" data-cat="">
+      <span class="budget-line"><span>${t('budget.dash', { spent: U.formatMoney(spent), limit: U.formatMoney(limit) })}</span><span class="budget-left">${budgetLeftText(spent, limit)}</span></span>
+      ${budgetBar(spent, limit)}
+    </button>`;
+}
+
 // ยอดเงินที่ติดลบได้: "−฿1,250"
 const signedBalance = (n) => `${n < 0 ? '−' : ''}${U.formatMoney(Math.abs(n))}`;
 
@@ -997,6 +1069,7 @@ function moneySummaryHTML() {
             : `<p class="panel-empty">${t('money.emptyMonth')}</p>`
         }
       </section>
+      ${budgetPanelHTML('money-cat-list')}
     </div>
     <section class="panel journal">
       <header class="panel-head">
@@ -1055,7 +1128,8 @@ function moneyView() {
           <button class="btn" type="button" data-action="add-money" data-type="saving">${icon('plus')}${t('type.saving')}</button>
           <button class="btn" type="button" data-action="slip-pick">${icon('receipt')}${t('slip.read')}</button>
         </div>
-      </div>`;
+      </div>
+      ${budgetPanelHTML()}`;
   }
 
   const items = state.money.filter((m) => m.dueDate.startsWith(monthKey()));
@@ -1123,6 +1197,7 @@ function moneyView() {
     </section>
     <div class="money-grid">
       <div class="money-side">
+        ${budgetPanelHTML()}
         <section class="panel">
           <header class="panel-head"><h2>${t('money.byExpense')}</h2></header>
           ${expenses.length ? moneyCatRowsHTML('expense', expenses) : `<p class="panel-empty">${t('money.noExpense')}</p>`}
@@ -1286,6 +1361,7 @@ function openMoneyDialog(item = null, type = state.quickMoneyType, date = '') {
   hideSlip();
   // เพิ่มใหม่: ถ้ากำลังดูเดือนอื่น ใช้วันแรกของเดือนนั้น
   f.dueDate.value = item?.dueDate || date || (U.todayISO().startsWith(monthKey()) ? U.todayISO() : U.toISODate(state.moneyMonth));
+  f.dueDate.classList.remove('needs-check');
   delete moneyForm.dataset.type;
   for (const k in pickedCat) delete pickedCat[k];
   syncMoneyType(item?.category || state.moneyCat);
@@ -1318,6 +1394,61 @@ function syncMoneyType(keep = '') {
 function closeMoneyDialog() {
   if (moneyDialog.open) moneyDialog.close();
   state.editingId = null;
+}
+
+// ---------- ฟอร์มกำหนดงบ ----------
+function openBudgetDialog() {
+  if (!store || (store.mode === 'firebase' && !store.user)) return;
+  toggleMenu(false);
+  const limits = U.budgetLimits(state.budgets, monthKey());
+  const month = U.F.monthYear.format(state.moneyMonth);
+  budgetForm.dataset.month = monthKey();
+  $('#budget-title').textContent = t('budget.dialog', { month });
+  $('.budget-note', budgetForm).textContent = t('budget.note', { month });
+  const input = (k) =>
+    `<input name="${k}" type="text" inputmode="decimal" autocomplete="off" placeholder="${t('budget.noLimit')}" value="${amountText(limits[k])}" />`;
+  $('#budget-fields').innerHTML = `
+    <label class="field"><span>${t('budget.total')}</span>${input('total')}</label>
+    <fieldset class="field">
+      <legend>${t('budget.byCategory')}</legend>
+      ${Object.entries(U.EXPENSE_CATEGORIES)
+        .map(([k, c]) => `<label class="budget-field mcat-${k}"><span class="cat-name">${c.label}</span>${input(k)}</label>`)
+        .join('')}
+    </fieldset>`;
+  updateBudgetSum();
+  budgetDialog.showModal();
+  budgetForm.elements.total.focus();
+}
+
+const budgetInputs = () => $$('#budget-fields input');
+// ว่างหรือ 0 = ไม่จำกัด · อย่างอื่นต้องเป็นจำนวนเงินที่ถูกต้อง
+const badAmount = (s) => !/^[฿\s]*(\d[\d,]*(\.\d*)?)?\s*$/.test(s);
+
+function updateBudgetSum() {
+  for (const el of budgetInputs()) if (!badAmount(el.value)) el.removeAttribute('aria-invalid');
+  $('.budget-error', budgetForm).hidden = !budgetInputs().some((el) => el.hasAttribute('aria-invalid'));
+  const total = U.toSatang(budgetForm.elements.total.value);
+  const sum = budgetInputs().reduce((n, el) => n + (el.name === 'total' ? 0 : U.toSatang(el.value)), 0);
+  const over = total && sum > total ? sum - total : 0;
+  const box = $('.budget-sum', budgetForm);
+  box.textContent = t(over ? 'budget.sumOver' : 'budget.sum', { sum: U.formatMoney(sum), over: U.formatMoney(over) });
+  box.classList.toggle('is-over', !!over);
+}
+
+function submitBudgetForm(e) {
+  e.preventDefault();
+  const bad = budgetInputs().filter((el) => badAmount(el.value));
+  if (bad.length) {
+    for (const el of bad) el.setAttribute('aria-invalid', 'true');
+    $('.budget-error', budgetForm).hidden = false;
+    bad[0].focus();
+    return;
+  }
+  const limits = Object.fromEntries(budgetInputs().map((el) => [el.name, U.toSatang(el.value)]));
+  // id มาจากเดือน จึงทับงบเดิมของเดือนเดียวกัน
+  store.add({ type: 'budget', month: budgetForm.dataset.month, limits });
+  budgetDialog.close();
+  toast(t('toast.budgetSaved'));
 }
 
 // ---------- อ่านสลิป ----------
@@ -1372,7 +1503,10 @@ async function readSlipFile(file) {
   if (r.category) f.type.value = r.type;
   syncMoneyType(r.category || U.defaultMoneyCategory(f.type.value));
   f.ref.value = r.ref;
-  slipStatus(t(r.amount ? 'slip.done' : 'slip.noAmount'), { tone: r.amount ? 'ok' : 'warn' });
+  f.dueDate.classList.toggle('needs-check', r.dateCheck);
+  if (!r.amount) slipStatus(t('slip.noAmount'), { tone: 'warn' });
+  else if (r.dateCheck) slipStatus(t(r.date ? 'slip.checkDate' : 'slip.noDate'), { tone: 'warn' });
+  else slipStatus(t('slip.done'), { tone: 'ok' });
 
   const dup = r.ref && state.money.find((m) => m.ref === r.ref);
   if (dup) {
@@ -1459,6 +1593,7 @@ function fillSlipRow(row, i, r) {
   batch[i].ref = res.ref || '';
   $('.slip-amount', row).value = amountText(res.amount);
   $('.slip-date', row).value = res.date || U.todayISO();
+  $('.slip-date', row).classList.toggle('needs-check', !!res.dateCheck);
   $('.slip-title', row).value = res.name || (r ? t(`slip.${res.kind}`) : '');
   $('.slip-cat', row).value = res.category ? `${res.type}:${res.category}` : 'expense:other';
 
@@ -1474,6 +1609,7 @@ function fillSlipRow(row, i, r) {
 
   if (!r) setRowStatus(row, t('slip.failed'), { tone: 'warn' });
   else if (!res.amount) setRowStatus(row, t('slip.noAmount'), { tone: 'warn' });
+  else if (res.dateCheck) setRowStatus(row, t(res.date ? 'slip.checkDate' : 'slip.noDate'), { tone: 'warn' });
   else setRowStatus(row, t('slip.ok'), { tone: 'ok' });
 }
 
@@ -1722,6 +1858,8 @@ const actions = {
   'close-dialog': closeDialog,
   'add-money': (el) => openMoneyDialog(null, el.dataset.type, el.dataset.date),
   'close-money': closeMoneyDialog,
+  'edit-budget': openBudgetDialog,
+  'close-budget': () => budgetDialog.close(),
   'slip-pick': () => $('#slip-file').click(),
   'close-slips': closeBatch,
   'save-slips': saveBatch,
@@ -1899,6 +2037,12 @@ function bindEvents() {
   moneyDialog.addEventListener('close', () => {
     state.editingId = null;
     hideSlip();
+  });
+
+  budgetForm.addEventListener('submit', submitBudgetForm);
+  budgetForm.addEventListener('input', updateBudgetSum);
+  budgetDialog.addEventListener('click', (e) => {
+    if (e.target === budgetDialog) budgetDialog.close();
   });
 
   // หน้าการเงิน: วางรูปสลิป (Ctrl+V) หรือลากรูปมาวางเพื่ออ่านได้เลย

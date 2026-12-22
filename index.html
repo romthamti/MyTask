@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=7" />
+  <link rel="stylesheet" href="css/style.css?v=8" />
   <script>
     // ตั้งธีมก่อนหน้าเว็บแสดง เพื่อไม่ให้กระพริบ
     try {
@@ -249,6 +249,26 @@
     </form>
   </dialog>
 
+  <dialog id="budget-dialog" aria-labelledby="budget-title">
+    <form id="budget-form" novalidate>
+      <header class="dialog-head">
+        <h2 id="budget-title"></h2>
+        <button class="icon-btn" type="button" data-action="close-budget" aria-label="ปิด" data-i18n-attr="aria-label:close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </header>
+      <p class="budget-note"></p>
+      <div id="budget-fields"></div>
+      <p class="budget-sum" aria-live="polite"></p>
+      <small class="field-error budget-error" role="alert" hidden data-i18n="budget.invalid">กรุณาใส่จำนวนเงินเป็นตัวเลข เช่น 5000</small>
+      <footer class="dialog-foot">
+        <span class="spacer"></span>
+        <button class="btn" type="button" data-action="close-budget" data-i18n="cancel">ยกเลิก</button>
+        <button class="btn btn-primary" type="submit" data-i18n="save">บันทึก</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="slips-dialog" aria-labelledby="slips-title">
     <div class="slips-wrap">
       <header class="dialog-head">
@@ -272,6 +292,6 @@
   <input type="file" id="slip-file" accept="image/*" multiple hidden />
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="js/app.js?v=7"></script>
+  <script type="module" src="js/app.js?v=8"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 // ที่โหลดจากอินเทอร์เน็ตมีแค่ตัวอ่าน (Tesseract.js) และข้อมูลภาษาไทย/อังกฤษ ครั้งแรกครั้งเดียว แล้วเบราว์เซอร์จะจำไว้
 const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 
-let workerPromise = null;
+let workersPromise = null;
 let onProgress = null;
 
 function loadScript(src) {
@@ -15,17 +15,19 @@ function loadScript(src) {
   });
 }
 
-function getWorker() {
-  workerPromise ??= (async () => {
+// 2 ตัวอ่านทำงานขนานกัน: ไทย+อังกฤษ (ชื่อ เลขที่รายการ จำนวนเงิน) และไทยล้วน (วันที่)
+// เพราะโหมดสองภาษามักอ่านตัวย่อเดือนเป็นอักษรอังกฤษ เช่น "ธ.ค." → "se."
+function getWorkers() {
+  workersPromise ??= (async () => {
     if (!window.Tesseract) await loadScript(TESSERACT);
-    return window.Tesseract.createWorker(['tha', 'eng'], 1, {
-      logger: (m) => onProgress?.(m),
-    });
+    const main = await window.Tesseract.createWorker(['tha', 'eng'], 1, { logger: (m) => onProgress?.(m) });
+    const thai = await window.Tesseract.createWorker('tha', 1);
+    return [main, thai];
   })().catch((err) => {
-    workerPromise = null;
+    workersPromise = null;
     throw err;
   });
-  return workerPromise;
+  return workersPromise;
 }
 
 // progress({ stage: 'loading' | 'reading', pct })
@@ -36,15 +38,15 @@ export async function readSlip(file, progress) {
       pct: Math.round((m.progress || 0) * 100),
     });
   try {
-    const [worker, image] = await Promise.all([getWorker(), prepare(file)]);
-    const { data } = await worker.recognize(image);
-    return parseSlip(data.text || '');
+    const [[main, thai], image] = await Promise.all([getWorkers(), prepare(file)]);
+    const [a, b] = await Promise.all([main.recognize(image), thai.recognize(image)]);
+    return parseSlip(a.data.text || '', b.data.text || '');
   } finally {
     onProgress = null;
   }
 }
 
-// ขยายรูปเล็กให้ใหญ่ขึ้น (กว้างราว 1,400px) และแปลงเป็นขาวดำ ทำให้อ่านภาษาไทยแม่นขึ้นมาก
+// ขยายรูปเล็กให้ใหญ่ขึ้น (กว้างราว 1,400px) แปลงเป็นขาวดำ และปรับความเข้มตามพื้นหลังแต่ละจุด
 async function prepare(file) {
   try {
     const bmp = await createImageBitmap(file);
@@ -53,14 +55,62 @@ async function prepare(file) {
     c.width = Math.round(bmp.width * scale);
     c.height = Math.round(bmp.height * scale);
     const g = c.getContext('2d');
-    g.filter = 'grayscale(1) contrast(1.4)';
+    g.filter = 'grayscale(1)';
     g.imageSmoothingQuality = 'high';
     g.drawImage(bmp, 0, 0, c.width, c.height);
     bmp.close?.();
+    normalize(g, c.width, c.height);
     return c;
   } catch {
     return file;
   }
+}
+
+// ยืดความเข้มของแต่ละบริเวณให้เต็มช่วง ตัวหนังสือสีจาง (มักเป็นวันที่) หรือบนพื้นสีจึงไม่หายไปตอนอ่าน
+function normalize(g, w, h) {
+  const image = g.getImageData(0, 0, w, h);
+  const px = image.data;
+  const size = 32;
+  const cols = Math.ceil(w / size);
+  const rows = Math.ceil(h / size);
+  const lo = new Uint8Array(cols * rows).fill(255);
+  const hi = new Uint8Array(cols * rows);
+  const cell = (x, y) => Math.floor(y / size) * cols + Math.floor(x / size);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = px[(y * w + x) * 4];
+      const k = cell(x, y);
+      if (v < lo[k]) lo[k] = v;
+      if (v > hi[k]) hi[k] = v;
+    }
+  }
+  // รวมช่องข้างเคียง ไม่ให้เกิดรอยต่อระหว่างช่อง
+  const min = new Uint8Array(cols * rows);
+  const max = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      let a = 255;
+      let b = 0;
+      for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) {
+        for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) {
+          a = Math.min(a, lo[y * cols + x]);
+          b = Math.max(b, hi[y * cols + x]);
+        }
+      }
+      min[r * cols + c] = a;
+      max[r * cols + c] = b;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      const k = cell(x, y);
+      const range = max[k] - min[k];
+      // ความต่างน้อยมาก = พื้นหลังเปล่า
+      px[p] = px[p + 1] = px[p + 2] = range < 40 ? 255 : ((px[p] - min[k]) / range) * 255;
+    }
+  }
+  g.putImageData(image, 0, 0);
 }
 
 // ---------- แยกข้อมูลจากข้อความในสลิป ----------
@@ -75,18 +125,32 @@ function toYear(y) {
   return n > 2400 ? n - 543 : n;
 }
 
-// สระ/วรรณยุกต์ที่ OCR มักอ่านเกินมา เช่น "พ.ุย." → เทียบแบบตัดออกเมื่อเทียบตรง ๆ ไม่เจอ
+// ตัวย่อเดือนที่ OCR มักอ่านเพี้ยน (ตัดจุด สระล่าง และวรรณยุกต์ออกแล้ว) เช่น "ก.ุค." "ม.ด." "5.ค." "รธ.ค."
+// ค ตัวท้ายมักกลายเป็น ด ต ล ๑ · ก ตัวหน้ามักกลายเป็น ค ถ ภ · ธ ตัวหน้ามักกลายเป็น ร 5
+const K = '[คฅดตลศ๑]{1,2}$';
+const MONTH_SHAPES = [
+  [3, /^เ[มน]ย{1,2}$/],
+  [5, /^[มบ]{1,2}[ิีึื]?ย{1,2}$/],
+  [2, new RegExp(`^[มบ]{1,2}[ิีึื]${K}`)],
+  [0, new RegExp(`^[มบ]{1,2}${K}`)],
+  [1, /^[กคถภ]{1,2}[พฟ]$/],
+  [8, /^[กคถภ]{1,2}ย{1,2}$/],
+  [10, /^[พฟ]ย{1,2}$/],
+  [4, new RegExp(`^[พฟ]${K}`)],
+  [11, new RegExp(`^(?:ร?ธ|ร|5|๕)${K}`)],
+  [7, new RegExp(`^ส${K}`)],
+  [9, new RegExp(`^ต${K}`)],
+  [6, new RegExp(`^[กคถภ]${K}`)],
+];
 const stripMarks = (s) => s.replace(/[ัิ-ฺ็-๎]/g, '');
 function thaiMonth(word) {
-  const w = word.replace(/[.\s]/g, '');
-  for (const fn of [(x) => x, stripMarks]) {
-    const x = fn(w);
-    const i = TH_MONTHS_FULL.findIndex((m) => x.startsWith(fn(m)));
-    if (i !== -1) return i;
-    const j = TH_MONTHS.findIndex((m) => fn(m) === x);
-    if (j !== -1) return j;
-  }
-  return -1;
+  const w = word.replace(/[^ก-๙\d]/g, '');
+  const exact = TH_MONTHS.indexOf(w);
+  if (exact !== -1) return exact;
+  const full = TH_MONTHS_FULL.findIndex((m) => stripMarks(w).startsWith(stripMarks(m)));
+  if (full !== -1) return full;
+  const shape = w.replace(/[ัุ-ฺ็-๎]/g, '');
+  return MONTH_SHAPES.find(([, re]) => re.test(shape))?.[0] ?? -1;
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -100,14 +164,27 @@ function validDate(y, m, d) {
   return `${y}-${pad(m + 1)}-${pad(d)}`;
 }
 
-function findDate(text) {
-  for (const m of text.matchAll(/(\d{1,2})\s*([ก-๙][ก-๙.\s]{1,12}?)\s*(\d{4}|\d{2})(?!\d)/g)) {
+// ปีอ่านไม่ออก: ใช้ปีล่าสุดที่วันนั้นยังไม่เป็นอนาคต
+function guessYear(m, d) {
+  const y = new Date().getFullYear();
+  return validDate(y, m, d) || validDate(y - 1, m, d);
+}
+
+// วันที่แบบเดือนภาษาไทย · guessed = ต้องเดาปี
+function thaiDate(text) {
+  let guess = null;
+  for (const m of text.matchAll(/(?<!\d)(\d{1,2})[ \t]*((?:5[ \t]*\.|[ก-๙])[^\d\n]{1,14}?)[ \t]*(25[ \t]?\d{2}|20\d{2}|\d{2})/g)) {
     const month = thaiMonth(m[2]);
-    if (month !== -1) {
-      const iso = validDate(toYear(m[3]), month, Number(m[1]));
-      if (iso) return iso;
-    }
+    if (month === -1) continue;
+    const iso = validDate(toYear(m[3].replace(/\s/g, '')), month, Number(m[1]));
+    if (iso) return { iso, guessed: false };
+    const g = guessYear(month, Number(m[1]));
+    if (g) guess ??= { iso: g, guessed: true };
   }
+  return guess;
+}
+
+function otherDate(text) {
   for (const m of text.matchAll(/(\d{1,2})\s*([A-Za-z]{3,9})\.?,?\s*(\d{4}|\d{2})(?!\d)/g)) {
     const month = EN_MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
     if (month !== -1) {
@@ -120,6 +197,33 @@ function findDate(text) {
     if (iso) return iso;
   }
   return '';
+}
+
+// เลขที่รายการของหลายธนาคารขึ้นต้นด้วยวันที่ (YYYYMMDD…) ซึ่งอ่านแม่นกว่าตัวย่อเดือน
+// ใช้เมื่อ "วัน" ตรงกับที่อ่านจากบรรทัดวันที่เท่านั้น กันเลขอื่นที่บังเอิญคล้ายวันที่
+function refDate(text, isos) {
+  const days = isos.map((iso) => iso.slice(8));
+  for (const line of text.split(/\n/)) {
+    for (const m of line.replace(/\s/g, '').matchAll(/(?<!\d)(20\d{2}|25\d{2})(0[1-9]|1[0-2])([0-3]\d)(?=\d{4})/g)) {
+      const iso = days.includes(m[3]) && validDate(toYear(m[1]), Number(m[2]) - 1, Number(m[3]));
+      if (iso) return iso;
+    }
+  }
+  return '';
+}
+
+// คืนค่า { date, dateCheck } · dateCheck = ควรให้ผู้ใช้ตรวจวันที่
+const OLD_SLIP_DAYS = 45;
+function findDate(text, thaiText) {
+  const found = [thaiDate(thaiText), thaiDate(text)].filter(Boolean).sort((a, b) => a.guessed - b.guessed);
+  const other = otherDate(text);
+  const isos = [...found.map((f) => f.iso), other].filter(Boolean);
+  const byRef = refDate(text, isos);
+  if (byRef) return { date: byRef, dateCheck: false };
+  const date = isos[0] || '';
+  // สลิปมักเพิ่งโอน: วันที่เก่าผิดปกติอาจเป็นเดือนที่อ่านผิด
+  const old = !!date && Date.now() - new Date(`${date}T00:00`).getTime() > OLD_SLIP_DAYS * 86400000;
+  return { date, dateCheck: !date || old || !!found[0]?.guessed || new Set(found.map((f) => f.iso)).size > 1 };
 }
 
 // จำนวนเงินมีทศนิยม 2 ตำแหน่งเสมอ เช่น 1,250.00 (OCR อาจอ่านจุลภาคเป็นเว้นวรรค)
@@ -201,8 +305,9 @@ const CATEGORY_HINTS = [
   ['fun', /netflix|spotify|youtube|steam|cinema|โรงภาพยนตร์|major|sf\s?cinema|คอนเสิร์ต|ticket/i],
 ];
 
-// คืนค่า { amount (สตางค์), date (YYYY-MM-DD หรือ ''), name, ref, kind: 'payment'|'transfer', category, type }
-export function parseSlip(raw) {
+// thaiRaw = ข้อความจากตัวอ่านไทยล้วน (ใช้หาวันที่)
+// คืนค่า { amount (สตางค์), date (YYYY-MM-DD หรือ ''), dateCheck, name, ref, kind: 'payment'|'transfer', category, type }
+export function parseSlip(raw, thaiRaw = '') {
   // OCR มักแยก "ำ" เป็น นิคหิต + สระอา
   const text = raw.replace(/ํา/g, 'ำ');
   const lines = text
@@ -214,7 +319,7 @@ export function parseSlip(raw) {
   const hint = CATEGORY_HINTS.find(([, re]) => re.test(hay));
   return {
     amount: findAmount(lines),
-    date: findDate(text),
+    ...findDate(text, thaiRaw.replace(/ํา/g, 'ำ')),
     name,
     ref: findRef(lines),
     kind: /ชำระ|payment|bill\s*pay/i.test(text) ? 'payment' : 'transfer',
