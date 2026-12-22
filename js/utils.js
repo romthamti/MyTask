@@ -1,4 +1,4 @@
-import { t, locale } from './i18n.js?v=8';
+import { t, locale } from './i18n.js?v=9';
 
 // ---------- วันที่ ----------
 export const pad = (n) => String(n).padStart(2, '0');
@@ -113,6 +113,49 @@ export const SAVING_CATEGORIES = labelled('mcat', {
   emergency: {},
   invest: {},
 });
+
+// หมวดรายจ่ายที่ผู้ใช้สร้างเอง: 1 เอกสารต่อหมวด (type = 'category', title = ชื่อหมวด) · id เป็นคีย์ที่รายการเงินและงบอ้างถึง
+// archived = ลบแล้วแต่ยังมีรายการใช้อยู่ จึงเก็บชื่อไว้แสดงกับรายการเดิม
+const CUSTOM_KEY = /^c_\w{1,40}$/;
+export const isCategory = (t) => t.type === 'category';
+export const newCategoryId = () => `c_${uid()}`;
+// สีอ้างถึงตัวแปร --m-<ชื่อ> ใน css จึงเปลี่ยนตามโหมดมืดเอง
+export const CATEGORY_COLORS = ['sales', 'invest', 'bonus', 'emergency', 'reserve', 'salary', 'food', 'transport', 'shopping', 'bills', 'health', 'fun'];
+export const cleanCategoryName = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+function normalizeCategory(t) {
+  const now = Date.now();
+  return {
+    id: CUSTOM_KEY.test(t.id) ? t.id : newCategoryId(),
+    type: 'category',
+    title: cleanCategoryName(t.title) || '?',
+    color: CATEGORY_COLORS.includes(t.color) ? t.color : CATEGORY_COLORS[0],
+    archived: !!t.archived,
+    // ฟิลด์ที่ firestore.rules บังคับให้ทุกเอกสารมี
+    description: '',
+    priority: 'medium',
+    done: false,
+    tags: [],
+    createdAt: Number(t.createdAt) || now,
+    updatedAt: Number(t.updatedAt) || now,
+  };
+}
+// อัปเดตหมวดที่สร้างเองใน EXPENSE_CATEGORIES · label เป็นข้อความที่ผู้ใช้พิมพ์ ต้อง escape ก่อนใส่ใน HTML
+export function setCustomCategories(docs, money) {
+  for (const k of Object.keys(EXPENSE_CATEGORIES)) if (CUSTOM_KEY.test(k)) delete EXPENSE_CATEGORIES[k];
+  for (const d of [...docs].sort((a, b) => a.createdAt - b.createdAt)) {
+    EXPENSE_CATEGORIES[d.id] = { label: d.title, color: d.color, archived: d.archived };
+  }
+  // รายการที่อ้างถึงหมวดที่ไม่มีข้อมูลแล้ว: แสดงเป็น "อื่นๆ"
+  for (const m of money) {
+    if (m.type === 'expense' && !EXPENSE_CATEGORIES[m.category]) {
+      EXPENSE_CATEGORIES[m.category] = { get label() { return t('mcat.other'); }, archived: true };
+    }
+  }
+}
+// หมวดที่เลือกได้ (ไม่รวมที่ลบแล้ว ยกเว้น keep ซึ่งรายการที่กำลังแก้ใช้อยู่)
+export const activeCategories = (type, keep = '') =>
+  Object.fromEntries(Object.entries(moneyCategories(type)).filter(([k, c]) => !c.archived || k === keep));
+
 const CATEGORIES_BY_TYPE = { expense: EXPENSE_CATEGORIES, income: INCOME_CATEGORIES, saving: SAVING_CATEGORIES };
 export const moneyCategories = (type) => CATEGORIES_BY_TYPE[type] || EXPENSE_CATEGORIES;
 export const defaultMoneyCategory = (type) => ({ income: 'otherIncome', saving: 'reserve' })[type] || 'other';
@@ -132,7 +175,8 @@ function normalizeBudget(t) {
   const createdAt = Number(t.createdAt) || now;
   const month = MONTH.test(t.month) ? t.month : toISODate(new Date(createdAt)).slice(0, 7);
   const limits = {};
-  for (const k of ['total', ...Object.keys(EXPENSE_CATEGORIES)]) {
+  const custom = Object.keys(t.limits || {}).filter((k) => CUSTOM_KEY.test(k));
+  for (const k of new Set(['total', ...Object.keys(EXPENSE_CATEGORIES), ...custom])) {
     const n = Math.min(Math.round(Number(t.limits?.[k]) || 0), 1e13);
     if (n > 0) limits[k] = n;
   }
@@ -163,6 +207,7 @@ const validId = (id) => (typeof id === 'string' && /^[\w-]{1,64}$/.test(id) ? id
 export function normalizeTask(t = {}) {
   if (isLegacy(t)) return { ...t, id: validId(t.id) };
   if (isBudget(t)) return normalizeBudget(t);
+  if (isCategory(t)) return normalizeCategory(t);
   const now = Date.now();
   const type = t.type === 'event' || MONEY_TYPES.includes(t.type) ? t.type : 'task';
   const event = type === 'event';
@@ -175,7 +220,7 @@ export function normalizeTask(t = {}) {
     type,
     category: event
       ? (EVENT_CATEGORIES[t.category] ? t.category : 'other')
-      : money ? (moneyCategories(type)[t.category] ? t.category : defaultMoneyCategory(type)) : '',
+      : money ? (moneyCategories(type)[t.category] || (type === 'expense' && CUSTOM_KEY.test(t.category)) ? t.category : defaultMoneyCategory(type)) : '',
     title: String(t.title ?? '').trim().slice(0, 200),
     description: String(t.description ?? '').slice(0, 5000),
     // รายการเงินต้องมีวันที่เสมอ

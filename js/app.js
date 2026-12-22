@@ -1,7 +1,7 @@
-import { createStore } from './store.js?v=8';
-import * as U from './utils.js?v=8';
-import { t, getLang, setLang, applyI18n } from './i18n.js?v=8';
-import { readSlip } from './slip.js?v=8';
+import { createStore } from './store.js?v=9';
+import * as U from './utils.js?v=9';
+import { t, getLang, setLang, applyI18n } from './i18n.js?v=9';
+import { readSlip } from './slip.js?v=9';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -65,6 +65,8 @@ const state = {
   // รายรับรายจ่าย แยกจากงาน เพื่อไม่ให้ไปปนในรายการงาน/ปฏิทิน
   money: [],
   budgets: [],
+  // หมวดรายจ่ายที่สร้างเอง (รวมที่ลบแล้วแต่ยังมีรายการใช้อยู่)
+  categories: [],
   moneyMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   moneyCat: '',
   // แท็บย่อยในหน้าการเงิน: list = รายการ · summary = สรุปเดือนและสมุดรายวัน
@@ -93,7 +95,9 @@ const moneyForm = $('#money-form');
 const slipsDialog = $('#slips-dialog');
 const budgetDialog = $('#budget-dialog');
 const budgetForm = $('#budget-form');
-const anyDialogOpen = () => dialog.open || moneyDialog.open || slipsDialog.open || budgetDialog.open;
+const catsDialog = $('#cats-dialog');
+const catsForm = $('#cats-form');
+const anyDialogOpen = () => catsDialog.open || dialog.open || moneyDialog.open || slipsDialog.open || budgetDialog.open;
 
 // ---------- เริ่มต้น ----------
 async function init() {
@@ -120,9 +124,10 @@ async function init() {
   };
   store.onAuth(() => render());
   store.subscribe((items) => {
-    state.tasks = items.filter((t) => !U.isMoney(t) && !U.isLegacy(t) && !U.isBudget(t));
+    state.tasks = items.filter((t) => !U.isMoney(t) && !U.isLegacy(t) && !U.isBudget(t) && !U.isCategory(t));
     state.money = items.filter(U.isMoney);
     state.budgets = items.filter(U.isBudget);
+    syncCategories(items.filter(U.isCategory));
     render();
   });
   // อัปเดตสถานะ "เลยกำหนด" ตามเวลาที่ผ่านไป
@@ -758,7 +763,7 @@ const TYPE_ICON = { income: 'down', expense: 'up', saving: 'save' };
 
 function moneyItemHTML(m, { showDate = false } = {}) {
   const cat = U.moneyCategories(m.type)[m.category];
-  const meta = [`<span class="kind-badge">${cat.label}</span>`];
+  const meta = [`<span class="kind-badge">${esc(cat.label)}</span>`];
   if (showDate) meta.push(`<span class="meta">${icon('calendar')}${U.relativeDateLabel(m.dueDate)}</span>`);
   if (m.description) meta.push(`<span class="meta" title="${tr('hasNotes')}">${icon('note')}</span>`);
   for (const tag of m.tags) meta.push(`<span class="tag">#${esc(tag)}</span>`);
@@ -777,7 +782,7 @@ function moneyItemHTML(m, { showDate = false } = {}) {
 // แถบสัดส่วนตามหมวด · กดเพื่อกรองรายการ (กดซ้ำ = ยกเลิก)
 function moneyCatRowsHTML(type, list, { limit = 0, action = 'money-cat' } = {}) {
   const all = Object.entries(U.moneyCategories(type))
-    .map(([k, c]) => [k, c.label, sumOf(list.filter((m) => m.category === k))])
+    .map(([k, c]) => [k, esc(c.label), sumOf(list.filter((m) => m.category === k))])
     .filter(([, , n]) => n > 0)
     .sort((a, b) => b[2] - a[2]);
   const rows = limit ? all.slice(0, limit) : all;
@@ -830,7 +835,6 @@ const budgetBar = (spent, limit) =>
 function budgetPanelHTML(action = 'money-cat') {
   const key = monthKey();
   const limits = U.budgetLimits(state.budgets, key);
-  const has = Object.keys(limits).length > 0;
   const expenses = state.money.filter((m) => m.type === 'expense' && m.dueDate.startsWith(key));
   const spent = sumOf(expenses);
 
@@ -854,14 +858,17 @@ function budgetPanelHTML(action = 'money-cat') {
     .filter(([k]) => limits[k])
     .map(([k, c]) => {
       const n = sumOf(expenses.filter((m) => m.category === k));
+      // หมวดที่ลบแล้วแสดงเฉพาะเดือนที่มีรายจ่าย
+      if (c.archived && !n) return '';
       return `
       <li><button class="budget-row mcat-${k}${budgetTone(n, limits[k])}" type="button" data-action="${action}" data-cat="${k}" aria-pressed="${action === 'money-cat' && state.moneyCat === k}">
-        <span class="budget-line"><span class="cat-name">${c.label}</span><span>${U.formatMoney(n)} / ${U.formatMoney(limits[k])}</span></span>
+        <span class="budget-line"><span class="cat-name">${esc(c.label)}</span><span>${U.formatMoney(n)} / ${U.formatMoney(limits[k])}</span></span>
         ${budgetBar(n, limits[k])}
         <span class="budget-left">${budgetLeftText(n, limits[k])}</span>
       </button></li>`;
     })
     .join('');
+  const has = !!(total || rows);
   return `
     <section class="panel budget-panel">
       <header class="panel-head">
@@ -929,7 +936,7 @@ function journalHTML(items, opening) {
       body += `
         <tr class="ledger-entry mcat-${m.category}" data-id="${esc(m.id)}">
           <td class="l-title"><button type="button" data-action="edit">${esc(m.title)}</button></td>
-          <td class="l-cat"><span class="kind-badge">${U.moneyCategories(m.type)[m.category].label}</span></td>
+          <td class="l-cat"><span class="kind-badge">${esc(U.moneyCategories(m.type)[m.category].label)}</span></td>
           ${amountCells((type) => (type === m.type ? m.amount : 0))}
           ${balanceCell(run)}
         </tr>`;
@@ -1199,7 +1206,7 @@ function moneyView() {
       <div class="money-side">
         ${budgetPanelHTML()}
         <section class="panel">
-          <header class="panel-head"><h2>${t('money.byExpense')}</h2></header>
+          <header class="panel-head"><h2>${t('money.byExpense')}</h2><button class="btn btn-sm" type="button" data-action="manage-cats">${t('cats.manage')}</button></header>
           ${expenses.length ? moneyCatRowsHTML('expense', expenses) : `<p class="panel-empty">${t('money.noExpense')}</p>`}
         </section>
         ${savedAll.length ? savingPanelHTML(savings, savedAll) : ''}
@@ -1207,7 +1214,7 @@ function moneyView() {
       </div>
       <section class="panel money-list">
         <header class="panel-head">
-          <h2>${catLabel ? `${t('money.items')} · ${catLabel}` : t('money.items')}</h2>
+          <h2>${catLabel ? `${t('money.items')} · ${esc(catLabel)}` : t('money.items')}</h2>
           <span class="count">${shown.length}</span>
           ${cat ? `<button class="btn btn-sm" type="button" data-action="money-cat" data-cat="">${icon('close')}${t('money.clearFilter')}</button>` : ''}
         </header>
@@ -1379,21 +1386,136 @@ function syncMoneyType(keep = '') {
   const checked = moneyForm.querySelector('[name="category"]:checked')?.value;
   if (prev && checked) pickedCat[prev] = checked;
   const type = U.MONEY_TYPES.includes(f.type.value) ? f.type.value : 'expense';
-  const cats = U.moneyCategories(type);
   const current = keep || pickedCat[type];
+  const cats = U.activeCategories(type, store.get(state.editingId)?.category);
   const selected = cats[current] ? current : Object.keys(cats)[0];
   moneyForm.dataset.type = type;
   const name = { expense: 'Expense', income: 'Income', saving: 'Saving' }[type];
   $('#money-dialog-title').textContent = t(`dlg.${state.editingId ? 'edit' : 'add'}${name}`);
   f.title.placeholder = t(`ph.${type}`);
   $('#money-cats').innerHTML = Object.entries(cats)
-    .map(([k, c]) => `<label class="mcat-${k}"><input type="radio" name="category" value="${k}"${k === selected ? ' checked' : ''} /><span>${c.label}</span></label>`)
-    .join('');
+    .map(([k, c]) => `<label class="mcat-${k}"><input type="radio" name="category" value="${k}"${k === selected ? ' checked' : ''} /><span>${esc(c.label)}</span></label>`)
+    .join('') + (type === 'expense' ? `<button type="button" class="cat-new" data-action="new-cat">${icon('plus')}${t('cats.new')}</button>` : '');
 }
 
 function closeMoneyDialog() {
   if (moneyDialog.open) moneyDialog.close();
   state.editingId = null;
+}
+
+// ---------- หมวดรายจ่ายที่สร้างเอง ----------
+const catStyle = document.head.appendChild(document.createElement('style'));
+let catsKey = '';
+// หมวดที่เพิ่งสร้างจากฟอร์มรายจ่าย: เลือกให้ทันทีเมื่อข้อมูลมาถึง
+let catToPick = '';
+
+function syncCategories(docs) {
+  state.categories = docs;
+  U.setCustomCategories(docs, state.money);
+  if (!U.moneyCategoryLabel(state.moneyCat)) state.moneyCat = '';
+  const key = JSON.stringify(docs);
+  if (key === catsKey) return;
+  catsKey = key;
+  catStyle.textContent = docs.map((d) => `.mcat-${d.id} { --event: var(--m-${d.color}); }`).join('\n');
+  if (catsDialog.open) renderCatList();
+  if (moneyDialog.open) {
+    const pick = docs.some((d) => d.id === catToPick) ? catToPick : '';
+    if (pick) catToPick = '';
+    syncMoneyType(pick);
+  }
+}
+
+const activeCustom = () => state.categories.filter((c) => !c.archived).sort((a, b) => a.createdAt - b.createdAt);
+
+function renderCatList() {
+  const list = activeCustom();
+  $('#cats-list').innerHTML = list.length
+    ? list
+        .map(
+          (c) => `
+      <li class="cats-item mcat-${c.id}" data-id="${c.id}">
+        <button class="cat-name" type="button" data-action="edit-cat" title="${t('cats.edit')}">${esc(c.title)}</button>
+        <button class="icon-btn" type="button" data-action="delete-cat" aria-label="${esc(t('cats.delete', { name: c.title }))}">${icon('trash')}</button>
+      </li>`,
+        )
+        .join('')
+    : `<li class="panel-empty">${t('cats.empty')}</li>`;
+}
+
+// เตรียมช่องกรอกสำหรับหมวดใหม่ หรือแก้หมวดเดิม
+function setCatForm(cat = null) {
+  const used = new Set(activeCustom().map((c) => c.color));
+  const color = cat?.color || U.CATEGORY_COLORS.find((c) => !used.has(c)) || U.CATEGORY_COLORS[0];
+  catsForm.dataset.id = cat?.id || '';
+  catsForm.elements.name.value = cat?.title || '';
+  $('#cats-colors').innerHTML = U.CATEGORY_COLORS.map(
+    (c, i) => `<label style="--event: var(--m-${c})"><input type="radio" name="color" value="${c}"${c === color ? ' checked' : ''} aria-label="${t('cats.color')} ${i + 1}" /><span></span></label>`,
+  ).join('');
+  $('#cats-submit').textContent = t(cat ? 'save' : 'add');
+  $('#cats-cancel').hidden = !cat;
+  $('.cats-error', catsForm).hidden = true;
+}
+
+const catMessage = (msg = '') => {
+  $('.cats-msg', catsForm).textContent = msg;
+};
+
+// fromMoney = เปิดจากฟอร์มรายจ่าย: เพิ่มเสร็จแล้วปิดและเลือกหมวดใหม่ให้เลย
+function openCatsDialog(fromMoney = false) {
+  if (!store || (store.mode === 'firebase' && !store.user)) return;
+  catsDialog.dataset.from = fromMoney ? 'money' : '';
+  setCatForm();
+  catMessage();
+  renderCatList();
+  catsDialog.showModal();
+  catsForm.elements.name.focus();
+}
+
+function submitCatForm(e) {
+  e.preventDefault();
+  const showError = (key) => {
+    const el = $('.cats-error', catsForm);
+    el.textContent = t(key);
+    el.hidden = false;
+    catsForm.elements.name.focus();
+  };
+  const id = catsForm.dataset.id;
+  const title = U.cleanCategoryName(catsForm.elements.name.value);
+  const color = catsForm.elements.color.value;
+  if (!title) return showError('cats.needName');
+  const same = (label) => label.toLowerCase() === title.toLowerCase();
+  if (Object.entries(U.activeCategories('expense')).some(([k, c]) => k !== id && same(c.label))) return showError('cats.exists');
+
+  if (id && store.get(id)) {
+    store.update(id, { title, color });
+    catMessage(t('cats.saved', { name: title }));
+  } else {
+    // เคยลบหมวดชื่อนี้ไว้: นำกลับมาใช้ รายการเดิมจะได้อยู่หมวดเดียวกัน
+    const old = state.categories.find((c) => c.archived && same(c.title));
+    const now = Date.now();
+    const cat = old
+      ? { ...old, title, color, archived: false, updatedAt: now }
+      : { id: U.newCategoryId(), type: 'category', title, color, createdAt: now, updatedAt: now };
+    const fromMoney = catsDialog.dataset.from === 'money' && moneyDialog.open;
+    if (fromMoney) catToPick = cat.id;
+    store.put(cat);
+    if (fromMoney) return catsDialog.close();
+    catMessage(t('cats.added', { name: title }));
+  }
+  setCatForm();
+  renderCatList();
+  catsForm.elements.name.focus();
+}
+
+function deleteCategory(id) {
+  const cat = store.get(id);
+  if (!cat) return;
+  const used = state.money.some((m) => m.category === id) || state.budgets.some((b) => b.limits[id]);
+  // ยังมีรายการหรืองบใช้อยู่: ซ่อนจากตัวเลือกแต่เก็บชื่อไว้
+  if (used) store.update(id, { archived: true });
+  else store.remove(id);
+  if (catsForm.dataset.id === id) setCatForm();
+  catMessage(t(used ? 'cats.deletedUsed' : 'cats.deleted', { name: cat.title }));
 }
 
 // ---------- ฟอร์มกำหนดงบ ----------
@@ -1411,8 +1533,8 @@ function openBudgetDialog() {
     <label class="field"><span>${t('budget.total')}</span>${input('total')}</label>
     <fieldset class="field">
       <legend>${t('budget.byCategory')}</legend>
-      ${Object.entries(U.EXPENSE_CATEGORIES)
-        .map(([k, c]) => `<label class="budget-field mcat-${k}"><span class="cat-name">${c.label}</span>${input(k)}</label>`)
+      ${Object.entries(U.activeCategories('expense'))
+        .map(([k, c]) => `<label class="budget-field mcat-${k}"><span class="cat-name">${esc(c.label)}</span>${input(k)}</label>`)
         .join('')}
     </fieldset>`;
   updateBudgetSum();
@@ -1537,8 +1659,8 @@ function readSlipFiles(files) {
 
 const catOptions = (selected) =>
   U.MONEY_TYPES.map(
-    (type) => `<optgroup label="${t(`type.${type}`)}">${Object.entries(U.moneyCategories(type))
-      .map(([k, c]) => `<option value="${type}:${k}"${selected === `${type}:${k}` ? ' selected' : ''}>${c.label}</option>`)
+    (type) => `<optgroup label="${t(`type.${type}`)}">${Object.entries(U.activeCategories(type))
+      .map(([k, c]) => `<option value="${type}:${k}"${selected === `${type}:${k}` ? ' selected' : ''}>${esc(c.label)}</option>`)
       .join('')}</optgroup>`,
   ).join('');
 
@@ -1722,11 +1844,11 @@ function quickMoney(e) {
     input.focus();
     return;
   }
-  const cats = U.moneyCategories(type);
+  const cats = U.activeCategories(type);
   let category = '';
   const tags = [];
   for (const [, word] of raw.matchAll(/#([^\s#]+)/g)) {
-    const hit = Object.entries(cats).find(([k, c]) => [k, c.label].some((x) => x.toLowerCase() === word.toLowerCase()));
+    const hit = Object.entries(cats).find(([k, c]) => [k, c.label.replace(/\s/g, '')].some((x) => x.toLowerCase() === word.toLowerCase()));
     if (hit && !category) category = hit[0];
     else tags.push(word);
   }
@@ -1859,6 +1981,16 @@ const actions = {
   'add-money': (el) => openMoneyDialog(null, el.dataset.type, el.dataset.date),
   'close-money': closeMoneyDialog,
   'edit-budget': openBudgetDialog,
+  'manage-cats': () => openCatsDialog(),
+  'new-cat': () => openCatsDialog(true),
+  'close-cats': () => catsDialog.close(),
+  'edit-cat': (el, id) => {
+    catMessage();
+    setCatForm(store.get(id));
+    catsForm.elements.name.focus();
+  },
+  'cancel-cat': () => setCatForm(),
+  'delete-cat': (el, id) => deleteCategory(id),
   'close-budget': () => budgetDialog.close(),
   'slip-pick': () => $('#slip-file').click(),
   'close-slips': closeBatch,
@@ -2037,6 +2169,14 @@ function bindEvents() {
   moneyDialog.addEventListener('close', () => {
     state.editingId = null;
     hideSlip();
+  });
+
+  catsForm.addEventListener('submit', submitCatForm);
+  catsForm.elements.name.addEventListener('input', () => {
+    $('.cats-error', catsForm).hidden = true;
+  });
+  catsDialog.addEventListener('click', (e) => {
+    if (e.target === catsDialog) catsDialog.close();
   });
 
   budgetForm.addEventListener('submit', submitBudgetForm);

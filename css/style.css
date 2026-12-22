@@ -1544,6 +1544,77 @@ textarea:focus {
 .money-item.is-income .money-amount {
   color: var(--income);
 }
+/* ---------- หมวดที่สร้างเอง ---------- */
+.cat-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cat-name::before {
+  flex: none;
+}
+.cat-new svg {
+  width: 14px;
+  height: 14px;
+}
+.cats-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.cats-colors input {
+  position: absolute;
+  opacity: 0;
+}
+.cats-colors span {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--event);
+  cursor: pointer;
+}
+.cats-colors input:checked + span {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.cats-colors input:focus-visible + span {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.cats-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.cats-msg {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.cats-msg:empty {
+  display: none;
+}
+.cats-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.cats-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+.cats-item .cat-name {
+  flex: 1;
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
 /* ---------- งบประมาณ ---------- */
 .budget-rows {
   list-style: none;
@@ -1935,7 +2006,8 @@ dialog[open] {
 }
 #task-form,
 #money-form,
-#budget-form {
+#budget-form,
+#cats-form {
   display: grid;
   gap: 14px;
   padding: 18px 20px 20px;
@@ -2365,7 +2437,8 @@ dialog[open] {
   }
   #task-form,
   #money-form,
-  #budget-form {
+  #budget-form,
+  #cats-form {
     padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
   }
   .dialog-foot .btn {

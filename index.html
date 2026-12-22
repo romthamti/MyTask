@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=8" />
+  <link rel="stylesheet" href="css/style.css?v=9" />
   <script>
     // ตั้งธีมก่อนหน้าเว็บแสดง เพื่อไม่ให้กระพริบ
     try {
@@ -249,6 +249,32 @@
     </form>
   </dialog>
 
+  <dialog id="cats-dialog" aria-labelledby="cats-title">
+    <form id="cats-form" novalidate>
+      <header class="dialog-head">
+        <h2 id="cats-title" data-i18n="cats.title">หมวดรายจ่ายของฉัน</h2>
+        <button class="icon-btn" type="button" data-action="close-cats" aria-label="ปิด" data-i18n-attr="aria-label:close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </header>
+      <label class="field">
+        <span data-i18n="cats.name">ชื่อหมวด</span>
+        <input name="name" type="text" maxlength="40" autocomplete="off" placeholder="เช่น สัตว์เลี้ยง, ค่าเทอม" data-i18n-attr="placeholder:cats.namePh" />
+        <small class="field-error cats-error" role="alert" hidden></small>
+      </label>
+      <fieldset class="field">
+        <legend data-i18n="cats.color">สี</legend>
+        <div class="cats-colors" id="cats-colors"></div>
+      </fieldset>
+      <div class="cats-actions">
+        <button class="btn" type="button" id="cats-cancel" data-action="cancel-cat" data-i18n="cancel" hidden>ยกเลิก</button>
+        <button class="btn btn-primary" type="submit" id="cats-submit"></button>
+      </div>
+      <p class="cats-msg" role="status"></p>
+      <ul class="cats-list" id="cats-list"></ul>
+    </form>
+  </dialog>
+
   <dialog id="budget-dialog" aria-labelledby="budget-title">
     <form id="budget-form" novalidate>
       <header class="dialog-head">
@@ -292,6 +318,6 @@
   <input type="file" id="slip-file" accept="image/*" multiple hidden />
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="js/app.js?v=8"></script>
+  <script type="module" src="js/app.js?v=9"></script>
 </body>
 </html>
